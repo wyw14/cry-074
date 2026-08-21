@@ -18,35 +18,79 @@ type FileNotifier struct {
 	mu   sync.Mutex
 }
 
+type notificationRecord struct {
+	At           time.Time                `json:"at"`
+	Notification application.Notification `json:"notification"`
+}
+
+func newNotificationRecord(notification application.Notification, at time.Time) notificationRecord {
+	return notificationRecord{At: at.UTC(), Notification: notification}
+}
+
+func encodeNotification(record notificationRecord) ([]byte, error) {
+	payload, err := json.Marshal(record)
+	if err != nil {
+		return nil, fmt.Errorf("marshal notification: %w", err)
+	}
+	return append(payload, '\n'), nil
+}
+
+type notificationJournal struct {
+	file *os.File
+	buf  *bufio.Writer
+}
+
+func openNotificationJournal(path string) (*notificationJournal, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	return &notificationJournal{file: file, buf: bufio.NewWriter(file)}, nil
+}
+
+func (journal *notificationJournal) write(payload []byte) error {
+	if _, err := journal.buf.Write(payload); err != nil {
+		return err
+	}
+	return journal.buf.Flush()
+}
+
+func (journal *notificationJournal) close() error {
+	if journal.file == nil {
+		return nil
+	}
+	err := journal.file.Close()
+	journal.file = nil
+	return err
+}
+
+func (journal *notificationJournal) abort() {
+	if journal.file != nil {
+		_ = journal.file.Close()
+		journal.file = nil
+	}
+}
+
 func (n *FileNotifier) Notify(ctx context.Context, notification application.Notification) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	record := struct {
-		At           time.Time                `json:"at"`
-		Notification application.Notification `json:"notification"`
-	}{At: time.Now().UTC(), Notification: notification}
-	payload, err := json.Marshal(record)
+	payload, err := encodeNotification(newNotificationRecord(notification, time.Now()))
 	if err != nil {
-		return fmt.Errorf("marshal notification: %w", err)
+		return err
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(n.Path), 0o750); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(n.Path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	journal, err := openNotificationJournal(n.Path)
 	if err != nil {
 		return err
 	}
-	writer := bufio.NewWriter(file)
-	if _, err := writer.Write(append(payload, '\n')); err != nil {
-		_ = file.Close()
+	if err := journal.write(payload); err != nil {
+		journal.abort()
 		return err
 	}
-	if err := writer.Flush(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
+	return journal.close()
 }
