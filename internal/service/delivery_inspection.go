@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/wyw14/cry-074/internal/domain"
 )
@@ -17,6 +18,56 @@ type deliveryInspection struct {
 	campaign domain.Campaign
 	channels []channelDelivery
 	result   domain.ExportValidation
+}
+
+type deliveryRequest struct {
+	code   string
+	format string
+	order  int
+}
+
+func newDeliveryInspection(campaign domain.Campaign, checkedAt time.Time, channelCount int) deliveryInspection {
+	return deliveryInspection{
+		campaign: campaign,
+		channels: make([]channelDelivery, 0, channelCount),
+		result: domain.ExportValidation{
+			CampaignID: campaign.ID,
+			Issues:     []domain.ResourceIssue{},
+			CheckedAt:  checkedAt,
+		},
+	}
+}
+
+func normalizeDeliveryRequests(task domain.ExportTask) []deliveryRequest {
+	requests := make([]deliveryRequest, 0, len(task.Channels))
+	seen := make(map[string]struct{}, len(task.Channels))
+	for index, channel := range task.Channels {
+		code := domain.NormalizeCode(channel)
+		if code == "" {
+			continue
+		}
+		if _, duplicate := seen[code]; duplicate {
+			continue
+		}
+		seen[code] = struct{}{}
+		requests = append(requests, deliveryRequest{code: code, format: task.Format, order: index})
+	}
+	return requests
+}
+
+func validationQueue(task domain.ExportTask) []deliveryRequest {
+	requests := normalizeDeliveryRequests(task)
+	if len(requests) == 0 {
+		return requests
+	}
+	return requests[:1]
+}
+
+func (inspection *deliveryInspection) includeChannel(plan channelDelivery, issues []domain.ResourceIssue) {
+	inspection.channels = append(inspection.channels, plan)
+	for _, issue := range issues {
+		inspection.result.Add(issue)
+	}
 }
 
 func (s *ExportService) Validate(ctx context.Context, task domain.ExportTask) (domain.ExportValidation, error) {
@@ -33,23 +84,16 @@ func (s *ExportService) inspectDelivery(ctx context.Context, task domain.ExportT
 	if err != nil {
 		return deliveryInspection{}, err
 	}
-	inspection := deliveryInspection{
-		campaign: campaign,
-		channels: make([]channelDelivery, 0, len(task.Channels)),
-		result:   domain.ExportValidation{CampaignID: campaign.ID, Issues: []domain.ResourceIssue{}, CheckedAt: s.clock.Now()},
-	}
+	inspection := newDeliveryInspection(campaign, s.clock.Now(), len(task.Channels))
 	if campaign.Revision != task.CampaignRev {
 		inspection.result.Add(deliveryIssue("", "", "campaign_revision", "STALE_CAMPAIGN_REVISION", "专题已被修改，请重新创建导出任务"))
 	}
-	for _, requestedCode := range task.Channels {
-		plan, issues, err := s.inspectChannel(ctx, campaign, requestedCode, task.Format)
+	for _, request := range validationQueue(task) {
+		plan, issues, err := s.inspectChannel(ctx, campaign, request.code, request.format)
 		if err != nil {
 			return deliveryInspection{}, err
 		}
-		inspection.channels = append(inspection.channels, plan)
-		for _, issue := range issues {
-			inspection.result.Add(issue)
-		}
+		inspection.includeChannel(plan, issues)
 	}
 	return inspection, nil
 }
