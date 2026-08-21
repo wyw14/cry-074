@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/wyw14/cry-074/internal/application"
 	"github.com/wyw14/cry-074/internal/domain"
@@ -66,6 +67,65 @@ type SyncResult struct {
 	Skipped   []string `json:"skipped"`
 }
 
+type draftSyncPlan struct {
+	key      string
+	original domain.ContentDraft
+	copy     map[string]string
+	assets   map[string]string
+	changed  bool
+}
+
+func buildDraftSyncPlan(key string, source, target domain.ContentDraft) draftSyncPlan {
+	plan := draftSyncPlan{
+		key:      key,
+		original: target.Clone(),
+		copy:     make(map[string]string),
+		assets:   make(map[string]string),
+	}
+	for field, value := range source.CopyFields {
+		if target.Overrides["copy:"+field] {
+			continue
+		}
+		if target.CopyFields[field] != value {
+			plan.copy[field] = value
+			plan.changed = true
+		}
+	}
+	for role, assetID := range source.AssetBindings {
+		if target.AssetBindings[role] != assetID {
+			plan.assets[role] = assetID
+			plan.changed = true
+		}
+	}
+	return plan
+}
+
+func applyDraftSyncPlan(plan draftSyncPlan, source domain.ContentDraft, actorID string, now time.Time) domain.ContentDraft {
+	target := plan.original.Clone()
+	for field, value := range plan.copy {
+		target.CopyFields[field] = value
+	}
+	for role, assetID := range plan.assets {
+		target.AssetBindings[role] = assetID
+	}
+	target.BasedOnDraftID = source.ID
+	target.Revision++
+	target.UpdatedBy = actorID
+	target.UpdatedAt = now
+	return target
+}
+
+func orderedSyncTargets(campaign domain.Campaign, sourceKey string) []string {
+	keys := make([]string, 0, len(campaign.Variants)-1)
+	for key := range campaign.Variants {
+		if key != sourceKey {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func (s *ContentService) SyncFrom(ctx context.Context, operation Operation, campaignID, sourceKey string, expectedRevision int64) (SyncResult, error) {
 	campaign, err := s.store.GetCampaign(ctx, campaignID)
 	if err != nil {
@@ -79,49 +139,18 @@ func (s *ContentService) SyncFrom(ctx context.Context, operation Operation, camp
 		return SyncResult{}, domain.ErrNotFound
 	}
 	result := SyncResult{SourceKey: sourceKey, Updated: []string{}, Skipped: []string{}}
-	keys := make([]string, 0, len(campaign.Variants))
-	for key := range campaign.Variants {
-		if key != sourceKey {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		target := campaign.Variants[key].Clone()
-		changed := false
-		for field, value := range source.CopyFields {
-			path := "copy:" + field
-			if target.Overrides[path] {
-				continue
-			}
-			if target.CopyFields[field] != value {
-				target.CopyFields[field] = value
-				changed = true
-			}
-		}
-		for role, assetID := range source.AssetBindings {
-			path := "asset:" + role
-			if target.Overrides[path] {
-				continue
-			}
-			if target.AssetBindings[role] != assetID {
-				target.AssetBindings[role] = assetID
-				changed = true
-			}
-		}
-		if !changed {
+	now := s.clock.Now()
+	for _, key := range orderedSyncTargets(campaign, sourceKey) {
+		plan := buildDraftSyncPlan(key, source, campaign.Variants[key])
+		if !plan.changed {
 			result.Skipped = append(result.Skipped, key)
 			continue
 		}
-		target.BasedOnDraftID = source.ID
-		target.Revision++
-		target.UpdatedBy = operation.Actor.ID
-		target.UpdatedAt = s.clock.Now()
-		campaign.Variants[key] = target
+		campaign.Variants[key] = applyDraftSyncPlan(plan, source, operation.Actor.ID, now)
 		result.Updated = append(result.Updated, key)
 	}
 	campaign.UpdatedBy = operation.Actor.ID
-	campaign.UpdatedAt = s.clock.Now()
+	campaign.UpdatedAt = now
 	if err := s.store.UpdateCampaign(ctx, campaign, expectedRevision); err != nil {
 		return SyncResult{}, err
 	}
