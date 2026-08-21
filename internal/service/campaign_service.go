@@ -120,8 +120,14 @@ func (s *CampaignService) UpdateWindow(ctx context.Context, operation Operation,
 }
 
 func (s *CampaignService) DeriveVersion(ctx context.Context, operation Operation, campaignID, newCode, newName, idempotencyKey string) (domain.Campaign, error) {
+	if err := operation.Validate(); err != nil {
+		return domain.Campaign{}, err
+	}
 	if !operation.Actor.CanEdit() {
 		return domain.Campaign{}, domain.ErrForbidden
+	}
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return domain.Campaign{}, domain.NewValidationError("MISSING_IDEMPOTENCY_KEY", "派生专题需要幂等键")
 	}
 	parent, err := s.store.GetCampaign(ctx, campaignID)
 	if err != nil {
@@ -131,23 +137,25 @@ func (s *CampaignService) DeriveVersion(ctx context.Context, operation Operation
 		return domain.Campaign{}, fmt.Errorf("%w: only finalized or archived campaigns can derive", domain.ErrInvalidTransition)
 	}
 	now := s.clock.Now()
-	derived := parent.Clone()
-	derived.ID = domain.NewID("campaign")
-	derived.Code = domain.NormalizeCode(newCode)
-	derived.Name = strings.TrimSpace(newName)
-	derived.State = domain.CampaignDraft
-	derived.ParentVersionID = parent.ID
-	derived.Revision = 1
-	derived.CreatedBy = operation.Actor.ID
-	derived.UpdatedBy = operation.Actor.ID
-	derived.CreatedAt = now
-	derived.UpdatedAt = now
-	derived.FinalizedAt = nil
-	for key, draft := range derived.Variants {
-		draft.ID = domain.NewID("draft")
-		draft.CampaignID = derived.ID
-		draft.BasedOnDraftID = parent.Variants[key].ID
-		draft.Revision = 1
+	derived := domain.Campaign{
+		ID:              domain.NewID("campaign"),
+		Code:            domain.NormalizeCode(newCode),
+		Name:            strings.TrimSpace(newName),
+		Description:     parent.Description,
+		State:           domain.CampaignDraft,
+		Window:          parent.Window,
+		Channels:        append([]domain.ChannelSpec(nil), parent.Channels...),
+		Variants:        map[string]domain.ContentDraft{},
+		TemplateID:      parent.TemplateID,
+		ParentVersionID: parent.ID,
+		Revision:        1,
+		CreatedBy:       operation.Actor.ID,
+		UpdatedBy:       operation.Actor.ID,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	for key, parentDraft := range parent.Variants {
+		draft := parentDraft.Clone()
 		draft.UpdatedBy = operation.Actor.ID
 		draft.UpdatedAt = now
 		derived.Variants[key] = draft
@@ -155,19 +163,29 @@ func (s *CampaignService) DeriveVersion(ctx context.Context, operation Operation
 	if err := derived.ValidateForCreate(); err != nil {
 		return domain.Campaign{}, err
 	}
-	if err := s.store.WithinTransaction(ctx, func(tx context.Context) error {
+	err = s.store.WithinTransaction(ctx, func(tx context.Context) error {
 		if err := s.store.CreateCampaign(tx, derived, idempotencyKey); err != nil {
 			return err
 		}
-		event, err := domain.NewAuditEvent(operation.Actor, "campaign.version_derived", "campaign", derived.ID, operation.RequestID, parent, derived, now)
+		event, err := domain.NewAuditEvent(
+			operation.Actor,
+			"campaign.version_derived",
+			"campaign",
+			derived.ID,
+			operation.RequestID,
+			parent,
+			derived,
+			now,
+		)
 		if err != nil {
 			return err
 		}
 		return s.store.AppendAudit(tx, event)
-	}); err != nil {
+	})
+	if err != nil {
 		return domain.Campaign{}, err
 	}
-	return derived, nil
+	return derived.Clone(), nil
 }
 
 func (s *CampaignService) List(ctx context.Context, page application.PageRequest) (application.Page[domain.Campaign], error) {
