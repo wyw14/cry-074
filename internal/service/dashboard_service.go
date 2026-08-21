@@ -107,6 +107,54 @@ type reminderDispatch struct {
 	campaign domain.Campaign
 }
 
+type reminderCandidate struct {
+	reminder domain.ReleaseReminder
+	campaign domain.Campaign
+	current  bool
+}
+
+type reminderQueueBuilder struct {
+	store application.Store
+	items []reminderDispatch
+}
+
+func newReminderQueueBuilder(store application.Store, capacity int) *reminderQueueBuilder {
+	return &reminderQueueBuilder{store: store, items: make([]reminderDispatch, 0, capacity)}
+}
+
+func (builder *reminderQueueBuilder) load(ctx context.Context, reminder domain.ReleaseReminder) (reminderCandidate, error) {
+	campaign, err := builder.store.GetCampaign(ctx, reminder.CampaignID)
+	if err != nil {
+		return reminderCandidate{}, err
+	}
+	return reminderCandidate{
+		reminder: reminder,
+		campaign: campaign,
+		current:  campaign.Revision == reminder.Revision,
+	}, nil
+}
+
+func (builder *reminderQueueBuilder) include(candidate reminderCandidate) {
+	if !candidate.current {
+		return
+	}
+	builder.items = append(builder.items, reminderDispatch{
+		reminder: candidate.reminder,
+		campaign: candidate.campaign,
+	})
+}
+
+func (builder *reminderQueueBuilder) build(ctx context.Context, reminders []domain.ReleaseReminder) ([]reminderDispatch, error) {
+	for _, reminder := range reminders {
+		candidate, err := builder.load(ctx, reminder)
+		if err != nil {
+			return nil, err
+		}
+		builder.include(candidate)
+	}
+	return builder.items, nil
+}
+
 func (s *DashboardService) DispatchDueReminders(ctx context.Context) (int, error) {
 	now := s.clock.Now()
 	due, err := s.store.ListDueReminders(ctx, now)
@@ -128,18 +176,8 @@ func (s *DashboardService) DispatchDueReminders(ctx context.Context) (int, error
 }
 
 func (s *DashboardService) buildReminderQueue(ctx context.Context, due []domain.ReleaseReminder) ([]reminderDispatch, error) {
-	queue := make([]reminderDispatch, 0, len(due))
-	for _, reminder := range due {
-		campaign, err := s.store.GetCampaign(ctx, reminder.CampaignID)
-		if err != nil {
-			return nil, err
-		}
-		stillCurrent := campaign.Revision == reminder.Revision && campaign.Window.StartsAt.Equal(reminder.ReleaseAt)
-		if stillCurrent {
-			queue = append(queue, reminderDispatch{reminder: reminder, campaign: campaign})
-		}
-	}
-	return queue, nil
+	builder := newReminderQueueBuilder(s.store, len(due))
+	return builder.build(ctx, due)
 }
 
 func (s *DashboardService) sendReminder(ctx context.Context, sentAt time.Time, dispatch reminderDispatch) error {
