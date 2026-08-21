@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/wyw14/cry-074/internal/application"
 	"github.com/wyw14/cry-074/internal/domain"
@@ -44,6 +45,9 @@ func (s *TemplateService) Save(ctx context.Context, operation Operation, templat
 }
 
 func (s *TemplateService) Apply(ctx context.Context, operation Operation, campaignID, templateID string, variables map[string]string, expectedRevision int64) (domain.Campaign, error) {
+	if err := operation.Validate(); err != nil {
+		return domain.Campaign{}, err
+	}
 	if !operation.Actor.CanEdit() {
 		return domain.Campaign{}, domain.ErrForbidden
 	}
@@ -61,50 +65,85 @@ func (s *TemplateService) Apply(ctx context.Context, operation Operation, campai
 	if template.Archived {
 		return domain.Campaign{}, domain.NewValidationError("TEMPLATE_ARCHIVED", "已归档模板不能继续应用")
 	}
-	rendered, err := template.Render(normalizeVariables(variables))
+	values, err := template.Render(normalizeVariables(variables))
 	if err != nil {
 		return domain.Campaign{}, err
 	}
 	before := campaign.Clone()
-	campaign.TemplateID = template.ID
-	for channelIndex := range campaign.Channels {
-		channel := campaign.Channels[channelIndex]
-		for _, dimension := range channel.Dimensions {
-			key := domain.DraftKey(channel.ChannelCode, dimension.Code)
-			draft, exists := campaign.Variants[key]
-			if !exists {
-				draft = domain.ContentDraft{
-					ID: domain.NewID("draft"), CampaignID: campaign.ID, ChannelCode: channel.ChannelCode,
-					DimensionCode: dimension.Code, CopyFields: map[string]string{}, AssetBindings: map[string]string{},
-					Regions: map[string]domain.RegionValue{}, Overrides: map[string]bool{}, Revision: 1,
-				}
-			}
-			for name, value := range rendered {
-				if !draft.Overrides["copy:"+name] {
-					draft.CopyFields[name] = value
-				}
-			}
-			draft.UpdatedBy = operation.Actor.ID
-			draft.UpdatedAt = s.clock.Now()
-			campaign.Variants[key] = draft
-		}
+	application := templateApplication{
+		templateID: template.ID,
+		values:     values,
+		actorID:    operation.Actor.ID,
+		appliedAt:  s.clock.Now(),
 	}
+	campaign = applyTemplateApplication(campaign, application)
 	campaign.UpdatedBy = operation.Actor.ID
-	campaign.UpdatedAt = s.clock.Now()
-	if err := s.store.WithinTransaction(ctx, func(tx context.Context) error {
+	campaign.UpdatedAt = application.appliedAt
+	err = s.store.WithinTransaction(ctx, func(tx context.Context) error {
 		if err := s.store.UpdateCampaign(tx, campaign, expectedRevision); err != nil {
 			return err
 		}
 		campaign.Revision = expectedRevision + 1
-		event, err := domain.NewAuditEvent(operation.Actor, "template.applied", "campaign", campaign.ID, operation.RequestID, before, campaign, campaign.UpdatedAt)
+		event, err := domain.NewAuditEvent(
+			operation.Actor,
+			"template.applied",
+			"campaign",
+			campaign.ID,
+			operation.RequestID,
+			before,
+			campaign,
+			campaign.UpdatedAt,
+		)
 		if err != nil {
 			return err
 		}
 		return s.store.AppendAudit(tx, event)
-	}); err != nil {
+	})
+	if err != nil {
 		return domain.Campaign{}, err
 	}
-	return campaign, nil
+	return campaign.Clone(), nil
+}
+
+type templateApplication struct {
+	templateID string
+	values     map[string]string
+	actorID    string
+	appliedAt  time.Time
+}
+
+func applyTemplateApplication(campaign domain.Campaign, application templateApplication) domain.Campaign {
+	updated := campaign.Clone()
+	updated.TemplateID = application.templateID
+	if updated.Variants == nil {
+		updated.Variants = map[string]domain.ContentDraft{}
+	}
+	for _, channel := range updated.Channels {
+		for _, dimension := range channel.Dimensions {
+			key := domain.DraftKey(channel.ChannelCode, dimension.Code)
+			draft, exists := updated.Variants[key]
+			if !exists {
+				draft = domain.ContentDraft{
+					ID:            domain.NewID("draft"),
+					CampaignID:    updated.ID,
+					ChannelCode:   channel.ChannelCode,
+					DimensionCode: dimension.Code,
+					CopyFields:    map[string]string{},
+					AssetBindings: map[string]string{},
+					Regions:       map[string]domain.RegionValue{},
+					Overrides:     map[string]bool{},
+					Revision:      1,
+				}
+			}
+			for name, value := range application.values {
+				draft.CopyFields[name] = value
+			}
+			draft.UpdatedBy = application.actorID
+			draft.UpdatedAt = application.appliedAt
+			updated.Variants[key] = draft
+		}
+	}
+	return updated
 }
 
 func (s *TemplateService) List(ctx context.Context) ([]domain.CampaignTemplate, error) {
