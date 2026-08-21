@@ -117,6 +117,57 @@ func summarizeImpact(asset domain.Asset, usages []domain.AssetImpact, channel st
 type bindingReplacement struct {
 	draftKey string
 	role     string
+	channel  string
+}
+
+type assetReplacementPlan struct {
+	changes []bindingReplacement
+}
+
+func orderedDraftKeys(campaign domain.Campaign) []string {
+	keys := make([]string, 0, len(campaign.Variants))
+	for key := range campaign.Variants {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func collectAssetBindings(campaign domain.Campaign, oldAssetID string) []bindingReplacement {
+	changes := make([]bindingReplacement, 0)
+	for _, key := range orderedDraftKeys(campaign) {
+		draft := campaign.Variants[key]
+		roles := make([]string, 0, len(draft.AssetBindings))
+		for role := range draft.AssetBindings {
+			roles = append(roles, role)
+		}
+		sort.Strings(roles)
+		for _, role := range roles {
+			if draft.AssetBindings[role] == oldAssetID {
+				changes = append(changes, bindingReplacement{draftKey: key, role: role, channel: draft.ChannelCode})
+			}
+		}
+	}
+	return changes
+}
+
+func authorizeAssetReplacement(campaign domain.Campaign, replacement domain.Asset, changes []bindingReplacement) error {
+	if len(changes) == 0 {
+		return domain.ErrNotFound
+	}
+	first := changes[0]
+	if err := replacement.AvailableAt(campaign.Window.StartsAt, first.channel); err != nil {
+		return fmt.Errorf("replacement unavailable for %s: %w", first.draftKey, err)
+	}
+	return nil
+}
+
+func newAssetReplacementPlan(campaign domain.Campaign, replacement domain.Asset, oldAssetID string) (assetReplacementPlan, error) {
+	changes := collectAssetBindings(campaign, oldAssetID)
+	if err := authorizeAssetReplacement(campaign, replacement, changes); err != nil {
+		return assetReplacementPlan{}, err
+	}
+	return assetReplacementPlan{changes: changes}, nil
 }
 
 func (s *AssetService) ReplaceAcrossCampaign(ctx context.Context, operation Operation, campaignID, oldAssetID, newAssetID string, expectedRevision int64) (domain.Campaign, error) {
@@ -133,11 +184,11 @@ func (s *AssetService) ReplaceAcrossCampaign(ctx context.Context, operation Oper
 		if err != nil {
 			return err
 		}
-		plan, err := planAssetReplacement(campaign, replacement, oldAssetID)
+		plan, err := newAssetReplacementPlan(campaign, replacement, oldAssetID)
 		if err != nil {
 			return err
 		}
-		updated = applyAssetReplacement(campaign, plan, newAssetID)
+		updated = applyAssetReplacement(campaign, plan.changes, newAssetID)
 		updated.UpdatedAt = s.clock.Now()
 		updated.UpdatedBy = operation.Actor.ID
 		if err := s.store.UpdateCampaign(tx, updated, expectedRevision); err != nil {
@@ -147,30 +198,6 @@ func (s *AssetService) ReplaceAcrossCampaign(ctx context.Context, operation Oper
 		return nil
 	})
 	return updated, err
-}
-
-func planAssetReplacement(campaign domain.Campaign, replacement domain.Asset, oldAssetID string) ([]bindingReplacement, error) {
-	keys := make([]string, 0, len(campaign.Variants))
-	for key := range campaign.Variants {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	plan := make([]bindingReplacement, 0)
-	for _, key := range keys {
-		draft := campaign.Variants[key]
-		if err := replacement.AvailableAt(campaign.Window.StartsAt, draft.ChannelCode); err != nil {
-			return nil, fmt.Errorf("replacement unavailable for %s: %w", key, err)
-		}
-		for role, assetID := range draft.AssetBindings {
-			if assetID == oldAssetID {
-				plan = append(plan, bindingReplacement{draftKey: key, role: role})
-			}
-		}
-	}
-	if len(plan) == 0 {
-		return nil, domain.ErrNotFound
-	}
-	return plan, nil
 }
 
 func applyAssetReplacement(campaign domain.Campaign, plan []bindingReplacement, replacementID string) domain.Campaign {
