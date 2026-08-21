@@ -21,6 +21,75 @@ func NewReviewService(store application.Store, clock application.Clock, checksum
 	return &ReviewService{store: store, clock: clock, checksum: checksum, notifier: notifier}
 }
 
+type reviewTransitionPlan struct {
+	before   domain.Campaign
+	after    domain.Campaign
+	decision domain.ReviewDecision
+	action   domain.ReviewAction
+	comment  string
+	now      time.Time
+}
+
+func prepareReviewTransition(campaign domain.Campaign, operation Operation, expectedRevision int64, action domain.ReviewAction, comment string, now time.Time) (reviewTransitionPlan, error) {
+	if campaign.Revision != expectedRevision {
+		return reviewTransitionPlan{}, &domain.ConflictError{Resource: "campaign", Expected: expectedRevision, Actual: campaign.Revision}
+	}
+	next, err := domain.NextCampaignState(campaign.State, action)
+	if err != nil {
+		return reviewTransitionPlan{}, err
+	}
+	before := campaign.Clone()
+	after := campaign.Clone()
+	after.State = next
+	after.UpdatedBy = operation.Actor.ID
+	after.UpdatedAt = now
+	if next == domain.CampaignFinalized {
+		after.FinalizedAt = &now
+	}
+	decision := domain.ReviewDecision{
+		ID: domain.NewID("decision"), CampaignID: after.ID, Action: action,
+		FromState: before.State, ToState: next, ActorID: operation.Actor.ID,
+		Comment: comment, Revision: expectedRevision + 1, CreatedAt: now,
+	}
+	return reviewTransitionPlan{before: before, after: after, decision: decision, action: action, comment: comment, now: now}, nil
+}
+
+func (s *ReviewService) persistReviewTransition(ctx context.Context, operation Operation, expectedRevision int64, plan reviewTransitionPlan) error {
+	writeModel := plan.after.Clone()
+	writeModel.Revision = expectedRevision
+	if err := s.store.UpdateCampaign(ctx, writeModel, expectedRevision); err != nil {
+		return err
+	}
+	plan.after.Revision = expectedRevision + 1
+	if plan.after.State == domain.CampaignFinalized {
+		payload, err := json.Marshal(plan.before)
+		if err != nil {
+			return err
+		}
+		snapshot, err := domain.NewVersionSnapshot(plan.before, "review finalized", operation.Actor.ID, s.checksum.Bytes(payload), plan.now)
+		if err != nil {
+			return err
+		}
+		if err := s.store.CreateSnapshot(ctx, snapshot); err != nil {
+			return err
+		}
+	}
+	if plan.after.State == domain.CampaignReturned {
+		if err := s.store.SaveTodo(ctx, domain.TodoItem{
+			ID: domain.NewID("todo"), Kind: domain.TodoRevise, CampaignID: plan.after.ID,
+			AssigneeID: plan.after.UpdatedBy, Title: "Campaign returned for revision",
+			DueAt: plan.now.Add(48 * time.Hour), Priority: 80,
+		}); err != nil {
+			return err
+		}
+	}
+	event, err := domain.NewAuditEvent(operation.Actor, "review."+string(plan.action), "campaign", plan.after.ID, operation.RequestID, plan.before, plan.after, plan.now)
+	if err != nil {
+		return err
+	}
+	return s.store.AppendAudit(ctx, event)
+}
+
 func (s *ReviewService) Transition(ctx context.Context, operation Operation, campaignID string, expectedRevision int64, action domain.ReviewAction, comment string) (domain.ReviewDecision, error) {
 	if err := operation.Validate(); err != nil {
 		return domain.ReviewDecision{}, err
@@ -31,71 +100,27 @@ func (s *ReviewService) Transition(ctx context.Context, operation Operation, cam
 	if err := domain.ValidateReviewComment(action, comment); err != nil {
 		return domain.ReviewDecision{}, err
 	}
-	decision := domain.ReviewDecision{}
+	var plan reviewTransitionPlan
 	err := s.store.WithinTransaction(ctx, func(tx context.Context) error {
 		campaign, err := s.store.GetCampaign(tx, campaignID)
 		if err != nil {
 			return err
 		}
-		if campaign.Revision != expectedRevision {
-			return &domain.ConflictError{Resource: "campaign", Expected: expectedRevision, Actual: campaign.Revision}
-		}
-		next, err := domain.NextCampaignState(campaign.State, action)
+		plan, err = prepareReviewTransition(campaign, operation, expectedRevision, action, comment, s.clock.Now())
 		if err != nil {
 			return err
 		}
-		before := campaign.Clone()
-		now := s.clock.Now()
-		campaign.State = next
-		campaign.UpdatedBy = operation.Actor.ID
-		campaign.UpdatedAt = now
-		if next == domain.CampaignFinalized {
-			campaign.FinalizedAt = &now
-		}
-		if err := s.store.UpdateCampaign(tx, campaign, expectedRevision); err != nil {
-			return err
-		}
-		campaign.Revision = expectedRevision + 1
-		decision = domain.ReviewDecision{
-			ID: domain.NewID("decision"), CampaignID: campaign.ID, Action: action, FromState: before.State,
-			ToState: next, ActorID: operation.Actor.ID, Comment: comment, Revision: campaign.Revision, CreatedAt: now,
-		}
-		if next == domain.CampaignFinalized {
-			payload, err := json.Marshal(campaign)
-			if err != nil {
-				return err
-			}
-			snapshot, err := domain.NewVersionSnapshot(campaign, "review finalized", operation.Actor.ID, s.checksum.Bytes(payload), now)
-			if err != nil {
-				return err
-			}
-			if err := s.store.CreateSnapshot(tx, snapshot); err != nil {
-				return err
-			}
-		}
-		if next == domain.CampaignReturned {
-			if err := s.store.SaveTodo(tx, domain.TodoItem{
-				ID: domain.NewID("todo"), Kind: domain.TodoRevise, CampaignID: campaign.ID, AssigneeID: campaign.UpdatedBy,
-				Title: "专题被退回，请按审核意见调整", DueAt: now.Add(48 * time.Hour), Priority: 80,
-			}); err != nil {
-				return err
-			}
-		}
-		event, err := domain.NewAuditEvent(operation.Actor, "review."+string(action), "campaign", campaign.ID, operation.RequestID, before, campaign, now)
-		if err != nil {
-			return err
-		}
-		return s.store.AppendAudit(tx, event)
+		return s.persistReviewTransition(tx, operation, expectedRevision, plan)
 	})
 	if err != nil {
 		return domain.ReviewDecision{}, err
 	}
 	if s.notifier != nil {
 		_ = s.notifier.Notify(ctx, application.Notification{
-			Recipient: decision.ActorID, Kind: "review_transition", Subject: "专题状态已更新",
-			Body:     fmt.Sprintf("专题 %s 已从 %s 变更为 %s", decision.CampaignID, decision.FromState, decision.ToState),
-			Metadata: map[string]any{"decision_id": decision.ID},
+			Recipient: plan.decision.ActorID, Kind: "review_transition", Subject: "Campaign state updated",
+			Body:     fmt.Sprintf("Campaign %s changed from %s to %s", plan.decision.CampaignID, plan.decision.FromState, plan.decision.ToState),
+			Metadata: map[string]any{"decision_id": plan.decision.ID},
 		})
 	}
-	return decision, nil
+	return plan.decision, nil
 }
