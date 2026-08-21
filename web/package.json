@@ -1,0 +1,32 @@
+{
+  "name": "cry-074-web",
+  "description": "离线活动专题多渠道生产工作台",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "sideEffects": ["*.css"],
+  "scripts": {
+    "dev": "vite --config studio.config.mjs",
+    "desk:serve": "vite --config studio.config.mjs",
+    "desk:types": "vue-tsc --noEmit -p tsconfig.json",
+    "build": "npm run desk:types && vite build --config studio.config.mjs",
+    "test": "vitest run --config studio.config.mjs",
+    "test:watch": "vitest --config studio.config.mjs"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.33.0",
+    "pinia": "^4.0.3",
+    "vue": "^3.5.41",
+    "vue-router": "^5.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.8",
+    "@vue/test-utils": "^2.4.11",
+    "jsdom": "^29.1.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.2.2",
+    "vitest": "^4.1.11",
+    "vue-tsc": "^3.3.11"
+  }
+}

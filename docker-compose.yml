@@ -1,0 +1,25 @@
+name: cry074-studio
+
+services:
+  database:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command: ["postgres", "-c", "timezone=UTC", "-c", "log_min_duration_statement=250"]
+    environment:
+      POSTGRES_DB: cry074
+      POSTGRES_USER: cry074
+      POSTGRES_PASSWORD: cry074
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --quiet --username=cry074 --dbname=cry074"]
+      start_period: 5s
+      interval: 4s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - studio-database:/var/lib/postgresql/data
+
+volumes:
+  studio-database:
+    name: cry074-studio-database

@@ -1,0 +1,389 @@
+openapi: 3.0.3
+info:
+  title: 活动专题内容生产与交付 API
+  version: 1.0.0
+  description: 本地运行的专题、内容、审核、素材、版本与导出接口。
+  x-source-requirement: GO-FE-024
+  x-global-sequence: 74
+  x-origin-class: Feature迭代
+  x-origin-record: word2.xlsx / Sheet1 / 第 789 行
+servers:
+  - url: http://localhost:8080/api/v1
+security:
+  - actor: []
+paths:
+  /campaigns:
+    get:
+      summary: 分页查询专题
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: sort
+          in: query
+          schema: { type: string, enum: [updated_at, created_at, name, state] }
+        - name: direction
+          in: query
+          schema: { type: string, enum: [asc, desc] }
+        - name: state
+          in: query
+          schema: { $ref: '#/components/schemas/CampaignState' }
+        - name: channel
+          in: query
+          schema: { type: string }
+        - name: owner
+          in: query
+          schema: { type: string }
+        - name: query
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 专题分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CampaignPage' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: 创建专题
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCampaign' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Campaign' }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      summary: 读取专题详情
+      responses:
+        '200':
+          description: 专题详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Campaign' }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/window:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    patch:
+      summary: 修改发布窗口
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [starts_at, ends_at, revision]
+              properties:
+                starts_at: { type: string, format: date-time }
+                ends_at: { type: string, format: date-time }
+                revision: { type: integer, format: int64 }
+      responses:
+        '200': { description: 已更新 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    post:
+      summary: 从定稿专题派生新版本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, idempotency_key]
+              properties:
+                code: { type: string }
+                name: { type: string }
+                idempotency_key: { type: string }
+      responses:
+        '201': { description: 新版本已创建 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/template:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    post:
+      summary: 应用专题模板
+      responses:
+        '200': { description: 模板已应用 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/drafts/{channel}/{dimension}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+      - name: channel
+        in: path
+        required: true
+        schema: { type: string }
+      - name: dimension
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      summary: 修改单个尺寸草稿
+      responses:
+        '200': { description: 草稿已更新 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/drafts/{channel}/{dimension}/sync:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+      - name: channel
+        in: path
+        required: true
+        schema: { type: string }
+      - name: dimension
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      summary: 将当前尺寸同步到未覆盖的尺寸
+      responses:
+        '200': { description: 同步结果 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/copy-replacements:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    post:
+      summary: 原子执行文案批量替换与策略校验
+      responses:
+        '200': { description: 替换结果 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/review-actions:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    post:
+      summary: 执行提交、退回、定稿、撤回或归档
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, action]
+              properties:
+                revision: { type: integer, format: int64 }
+                action: { type: string, enum: [submit, return, finalize, withdraw, archive] }
+                comment: { type: string }
+      responses:
+        '200': { description: 审核决策 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/snapshots:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      summary: 查询版本快照
+      responses:
+        '200': { description: 快照列表 }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: 保存版本快照
+      responses:
+        '201': { description: 快照已保存 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/snapshot-differences:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+      - name: left
+        in: query
+        required: true
+        schema: { type: string }
+      - name: right
+        in: query
+        required: true
+        schema: { type: string }
+    get:
+      summary: 比较两个版本快照
+      responses:
+        '200': { description: 字段差异 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    post:
+      summary: 恢复可编辑状态的历史版本
+      responses:
+        '200': { description: 恢复后的专题 }
+        default: { $ref: '#/components/responses/Error' }
+  /campaigns/{id}/audit:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      summary: 分页查询专题操作审计
+      responses:
+        '200': { description: 审计分页 }
+        default: { $ref: '#/components/responses/Error' }
+  /templates:
+    get:
+      summary: 查询模板
+      responses:
+        '200': { description: 模板列表 }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: 新建或升级模板
+      responses:
+        '201': { description: 模板已保存 }
+        default: { $ref: '#/components/responses/Error' }
+  /assets:
+    post:
+      summary: 上传受控本地素材
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, authorized_from, authorized_to]
+              properties:
+                file: { type: string, format: binary }
+                name: { type: string }
+                authorized_from: { type: string, format: date-time }
+                authorized_to: { type: string, format: date-time }
+                usage_scope: { type: array, items: { type: string } }
+      responses:
+        '201': { description: 素材已保存 }
+        default: { $ref: '#/components/responses/Error' }
+  /assets/{id}/impact:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      summary: 分析素材授权与引用影响
+      responses:
+        '200': { description: 影响与替代建议 }
+        default: { $ref: '#/components/responses/Error' }
+  /exports:
+    get:
+      summary: 分页查询导出任务
+      responses:
+        '200': { description: 导出分页 }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: 创建幂等导出任务
+      responses:
+        '201': { description: 导出任务已创建 }
+        default: { $ref: '#/components/responses/Error' }
+  /exports/{id}/process:
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    post:
+      summary: 校验资源并生成本地交付包
+      responses:
+        '200': { description: 导出任务结果 }
+        default: { $ref: '#/components/responses/Error' }
+  /dashboard/metrics:
+    get:
+      summary: 获取生产看板指标
+      responses:
+        '200': { description: 看板指标 }
+        default: { $ref: '#/components/responses/Error' }
+  /dashboard/todos:
+    get:
+      summary: 获取当前操作人待办
+      responses:
+        '200': { description: 待办列表 }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    actor:
+      type: apiKey
+      in: header
+      name: X-Actor-ID
+  parameters:
+    ResourceID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: page_size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  responses:
+    Error:
+      description: 稳定错误响应
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    CampaignState:
+      type: string
+      enum: [draft, review, returned, finalized, withdrawn, archived]
+    Dimension:
+      type: object
+      required: [code, width, height]
+      properties:
+        code: { type: string }
+        width: { type: integer, minimum: 1 }
+        height: { type: integer, minimum: 1 }
+        label: { type: string }
+    Channel:
+      type: object
+      required: [channel_code, display_name, dimensions]
+      properties:
+        channel_code: { type: string }
+        display_name: { type: string }
+        required_assets: { type: array, items: { type: string } }
+        required_copy: { type: array, items: { type: string } }
+        allowed_formats: { type: array, items: { type: string } }
+        dimensions: { type: array, items: { $ref: '#/components/schemas/Dimension' } }
+    CreateCampaign:
+      type: object
+      required: [code, name, starts_at, ends_at, channels]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        description: { type: string }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        template_id: { type: string }
+        channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
+    Campaign:
+      allOf:
+        - $ref: '#/components/schemas/CreateCampaign'
+        - type: object
+          required: [id, state, revision, variants, updated_at]
+          properties:
+            id: { type: string }
+            state: { $ref: '#/components/schemas/CampaignState' }
+            revision: { type: integer, format: int64 }
+            variants: { type: object, additionalProperties: true }
+            updated_at: { type: string, format: date-time }
+    CampaignPage:
+      type: object
+      required: [items, page, page_size, total_items, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Campaign' } }
+        page: { type: integer }
+        page_size: { type: integer }
+        total_items: { type: integer }
+        total_pages: { type: integer }
+    Error:
+      type: object
+      required: [code, message, field_errors, request_id]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        field_errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        request_id: { type: string }

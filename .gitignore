@@ -1,0 +1,14 @@
+.env
+.idea/
+.vscode/
+*.log
+*.out
+coverage/
+var/
+web/node_modules/
+web/dist/
+web/.vite/
+.gocache/
+.gomodcache/
+tmp/
+build/
