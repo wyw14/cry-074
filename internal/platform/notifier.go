@@ -44,7 +44,15 @@ func openNotificationJournal(path string) (*notificationJournal, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	// O_APPEND keeps the file open in append mode so each successful send appends
+	// a complete record instead of truncating prior ones. Combined with the
+	// notifier mutex, the per-process writes are serialized and each JSON record
+	// lands intact at the end of the file without corrupting neighbouring lines.
+	// O_APPEND keeps the file open in append mode so each successful send appends
+	// a complete record instead of truncating prior ones. Combined with the
+	// notifier mutex, the per-process writes are serialized and each JSON record
+	// lands intact at the end of the file without corrupting neighbouring lines.
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
 	if err != nil {
 		return nil, err
 	}
