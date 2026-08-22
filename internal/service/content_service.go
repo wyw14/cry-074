@@ -92,6 +92,9 @@ func buildDraftSyncPlan(key string, source, target domain.ContentDraft) draftSyn
 		}
 	}
 	for role, assetID := range source.AssetBindings {
+		if target.Overrides["asset:"+role] {
+			continue
+		}
 		if target.AssetBindings[role] != assetID {
 			plan.assets[role] = assetID
 			plan.changed = true
