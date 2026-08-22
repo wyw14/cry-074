@@ -156,6 +156,10 @@ func (s *CampaignService) DeriveVersion(ctx context.Context, operation Operation
 	}
 	for key, parentDraft := range parent.Variants {
 		draft := parentDraft.Clone()
+		draft.ID = domain.NewID("draft")
+		draft.CampaignID = derived.ID
+		draft.BasedOnDraftID = parentDraft.ID
+		draft.Revision = 1
 		draft.UpdatedBy = operation.Actor.ID
 		draft.UpdatedAt = now
 		derived.Variants[key] = draft
