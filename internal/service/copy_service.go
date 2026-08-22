@@ -46,6 +46,10 @@ func newReplacementBatch(campaignID, actorID string, rules []domain.ReplacementR
 	}
 }
 
+// selectedReplacementFields normalizes the fields a rule targets. When the
+// operator does not pick specific fields, the UI contract is to replace across
+// every copy field, so an empty selection is represented as nil (matched by all
+// fields) rather than an empty set (matched by none).
 func selectedReplacementFields(rule domain.ReplacementRule) map[string]struct{} {
 	fields := make(map[string]struct{}, len(rule.Fields))
 	for _, field := range rule.Fields {
@@ -56,12 +60,20 @@ func selectedReplacementFields(rule domain.ReplacementRule) map[string]struct{} 
 	return fields
 }
 
+func (batch *replacementBatch) fieldSelected(fields map[string]struct{}, field string) bool {
+	if len(fields) == 0 {
+		return true
+	}
+	_, selected := fields[field]
+	return selected
+}
+
 func (batch *replacementBatch) replaceDraft(key string, draft domain.ContentDraft) domain.ContentDraft {
 	changedInDraft := 0
 	for _, rule := range batch.rules {
 		fields := selectedReplacementFields(rule)
 		for field, value := range draft.CopyFields {
-			if _, selected := fields[field]; !selected {
+			if !batch.fieldSelected(fields, field) {
 				continue
 			}
 			replaced, count := domain.ApplyReplacement(value, rule)
