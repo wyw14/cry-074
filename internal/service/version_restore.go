@@ -97,6 +97,9 @@ func (service *VersionService) loadRestoreCandidate(ctx context.Context, command
 	if err != nil {
 		return restoreCandidate{}, err
 	}
+	if snapshot.CampaignID != command.campaignID {
+		return restoreCandidate{}, domain.ErrNotFound
+	}
 	return decodeRestoreCandidate(current, snapshot)
 }
 
